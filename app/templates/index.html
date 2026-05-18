@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Community Engagement Board</title>
+  <script>
+    // Apply dark mode before paint to avoid flash
+    if (localStorage.getItem("cb_theme") === "dark" ||
+        (!localStorage.getItem("cb_theme") && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+      document.documentElement.classList.add("dark");
+    }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: "class" }</script>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+</head>
+<body class="bg-gray-50 dark:bg-gray-950 min-h-screen transition-colors">
+
+  <!-- Header -->
+  <header class="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 px-6 py-4 flex items-center justify-between">
+    <div>
+      <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">Community Engagement Board</h1>
+      <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Open discussions where Arbisoft engineers can contribute</p>
+    </div>
+    <!-- Dark mode toggle -->
+    <button
+      id="theme-toggle"
+      onclick="toggleTheme()"
+      class="p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+      title="Toggle dark mode"
+    >
+      <svg id="icon-sun" class="w-4 h-4 hidden dark:block" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707M17.657 17.657l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z"/>
+      </svg>
+      <svg id="icon-moon" class="w-4 h-4 block dark:hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+      </svg>
+    </button>
+  </header>
+
+  <div class="max-w-7xl mx-auto px-6 py-6 space-y-5">
+
+    <!-- Source tabs -->
+    <div class="flex gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-lg w-fit">
+      <button
+        id="tab-reddit"
+        onclick="switchSource('reddit')"
+        class="px-5 py-2 rounded-md text-sm transition-all {% if source == 'reddit' %}bg-white dark:bg-gray-700 text-indigo-700 dark:text-indigo-400 font-semibold shadow-sm{% else %}text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200{% endif %}"
+      >
+        Reddit
+      </button>
+      <button
+        id="tab-github"
+        onclick="switchSource('github')"
+        class="px-5 py-2 rounded-md text-sm transition-all {% if source == 'github' %}bg-white dark:bg-gray-700 text-indigo-700 dark:text-indigo-400 font-semibold shadow-sm{% else %}text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200{% endif %}"
+      >
+        GitHub
+      </button>
+    </div>
+
+    <!-- Community tabs -->
+    <div id="community-tabs" class="flex gap-2 flex-wrap">
+      {% include "partials/community_tabs.html" %}
+    </div>
+
+    <!-- Controls -->
+    <div class="flex items-center gap-3 flex-wrap">
+      <select
+        id="filter-sl"
+        onchange="reloadPosts()"
+        class="text-sm border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+      >
+        <option value="all">All service lines</option>
+        {% for sl in service_lines %}
+        <option value="{{ sl }}" {% if active_service_line == sl %}selected{% endif %}>{{ sl }}</option>
+        {% endfor %}
+      </select>
+
+      <select
+        id="filter-sort"
+        onchange="reloadPosts()"
+        class="text-sm border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+      >
+        {% for value, label in sort_options %}
+        <option value="{{ value }}" {% if active_sort == value %}selected{% endif %}>Sort: {{ label }}</option>
+        {% endfor %}
+      </select>
+
+      <span class="text-xs text-gray-400 dark:text-gray-500 ml-auto">Refreshes every 2 min</span>
+    </div>
+
+    <!-- Cards area -->
+    <div
+      id="cards-area"
+      hx-get="/posts"
+      hx-trigger="every 120s"
+      hx-include="#filter-sl, #filter-sort"
+      hx-vals='js:{source: currentSource(), community: currentCommunity()}'
+      hx-target="#cards-area"
+      hx-swap="innerHTML"
+    >
+      {% include "partials/cards.html" %}
+    </div>
+
+  </div>
+
+  <script>
+    let _source = "{{ source }}";
+    let _community = "{{ active_community }}";
+
+    function currentSource() { return _source; }
+    function currentCommunity() { return _community; }
+
+    const communities = {{ communities | tojson }};
+
+    const ACTIVE_SOURCE  = "bg-white dark:bg-gray-700 text-indigo-700 dark:text-indigo-400 font-semibold shadow-sm";
+    const INACTIVE_SOURCE = "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200";
+
+    function switchSource(src) {
+      _source = src;
+      _community = communities[src][0];
+      saveState();
+      document.getElementById("tab-reddit").className = "px-5 py-2 rounded-md text-sm transition-all " + (src === "reddit" ? ACTIVE_SOURCE : INACTIVE_SOURCE);
+      document.getElementById("tab-github").className = "px-5 py-2 rounded-md text-sm transition-all " + (src === "github" ? ACTIVE_SOURCE : INACTIVE_SOURCE);
+      renderCommunityTabs();
+      reloadPosts();
+    }
+
+    function switchCommunity(community) {
+      _community = community;
+      saveState();
+      renderCommunityTabs();
+      reloadPosts();
+    }
+
+    function renderCommunityTabs() {
+      const container = document.getElementById("community-tabs");
+      container.innerHTML = communities[_source].map(c => `
+        <button
+          onclick="switchCommunity('${c}')"
+          class="px-4 py-2 rounded-lg text-sm font-medium border transition-all ${
+            c === _community
+              ? "bg-indigo-600 text-white border-indigo-600"
+              : "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:border-indigo-300 hover:text-indigo-600"
+          }"
+        >${c}</button>
+      `).join("");
+    }
+
+    function reloadPosts() {
+      const sl = document.getElementById("filter-sl").value;
+      const sort = document.getElementById("filter-sort").value;
+      const url = `/posts?source=${_source}&community=${encodeURIComponent(_community)}&service_line=${encodeURIComponent(sl)}&sort=${sort}`;
+      htmx.ajax("GET", url, { target: "#cards-area", swap: "innerHTML" });
+    }
+
+    function saveState() {
+      localStorage.setItem("cb_source", _source);
+      localStorage.setItem("cb_community", _community);
+    }
+
+    function toggleTheme() {
+      const isDark = document.documentElement.classList.toggle("dark");
+      localStorage.setItem("cb_theme", isDark ? "dark" : "light");
+    }
+
+    // Restore tab/community state on load
+    (function () {
+      const savedSource = localStorage.getItem("cb_source");
+      const savedCommunity = localStorage.getItem("cb_community");
+      if (savedSource && communities[savedSource]) {
+        _source = savedSource;
+        _community = (savedCommunity && communities[savedSource].includes(savedCommunity))
+          ? savedCommunity
+          : communities[savedSource][0];
+        if (_source !== "{{ source }}" || _community !== "{{ active_community }}") {
+          document.getElementById("tab-reddit").className = "px-5 py-2 rounded-md text-sm transition-all " + (_source === "reddit" ? ACTIVE_SOURCE : INACTIVE_SOURCE);
+          document.getElementById("tab-github").className = "px-5 py-2 rounded-md text-sm transition-all " + (_source === "github" ? ACTIVE_SOURCE : INACTIVE_SOURCE);
+          renderCommunityTabs();
+          reloadPosts();
+        }
+      }
+    })();
+  </script>
+
+</body>
+</html>
