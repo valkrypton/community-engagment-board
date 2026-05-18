@@ -2,15 +2,14 @@
 
 ## Overview
 
-Automated system that discovers Reddit posts and GitHub issues/discussions where Arbisoft engineers can contribute meaningfully. Fetches all GitHub issues and all Reddit posts from configured communities, then uses an LLM to filter Reddit down to relevant, high-signal opportunities only. Results surface on a web dashboard.
+Automated system that discovers Reddit posts and GitHub discussions where Arbisoft engineers can contribute meaningfully. Fetches all Reddit posts and GitHub discussions from configured communities, then uses an LLM to filter both down to relevant, high-signal opportunities. Results surface on a web dashboard.
 
 ---
 
 ## Goals
 
 - Replace manual community monitoring with automated discovery
-- Fetch all GitHub issues — no pre-filtering
-- Filter Reddit posts via LLM — remove memes, broad topics, off-topic noise
+- Filter Reddit posts and GitHub discussions via LLM — remove memes, broad topics, off-topic noise
 - Prioritize Reddit over GitHub in display
 - Map every result to a specific Arbisoft service line
 - Expose results on a web dashboard
@@ -60,26 +59,22 @@ Automated system that discovers Reddit posts and GitHub issues/discussions where
 
 ### GitHub
 
-1. Poll configured repos via GitHub REST + GraphQL APIs
-2. Fetch all issues and discussions created in last 7 days
-3. Issues → store directly, no LLM filter
-4. Discussions → pass through LLM classifier (same prompt as Reddit)
-5. Assign service line via repo mapping
-6. Score and store
+1. Poll configured repos via GitHub GraphQL API
+2. Fetch all discussions created in last 7 days
+3. Pass each discussion through LLM classifier (same prompt as Reddit)
+4. Assign service line via repo mapping
+5. Score and store
 
 Both sources persist to a database. Web dashboard reads from DB.
 
 **Refresh policy:**
-- Backend fetches every 6 hours via scheduler (APScheduler or cron)
+- Backend fetches every 12 hours via scheduler (APScheduler or cron)
 - Browser polls the backend every 2 minutes — new cards appear without manual refresh
 - Posts older than 7 days are excluded from fetch but kept in DB for history
 
 ---
 
 ## Filtering
-
-### GitHub Issues — No filtering
-All issues from configured repos are shown as-is.
 
 ### GitHub Discussions — LLM Classification
 Same LLM pipeline as Reddit. Discard off-topic, announcements, and resolved threads.
@@ -132,7 +127,7 @@ Single-page web app. Engineers browse and claim opportunities.
 Post {
   id            string
   source        enum(reddit, github)
-  type          enum(post, issue, discussion)
+  type          enum(post, discussion)
   service_line  enum(5 values)
   community     string        # subreddit or repo slug
   title         string
@@ -145,7 +140,7 @@ Post {
   status        enum(open, claimed, contributed, skipped)
   claimed_by    string        # engineer name
   notes         string
-  llm_reason    string        # Reddit only — why LLM kept it
+  llm_reason    string        # why LLM kept it
 }
 ```
 
@@ -266,7 +261,7 @@ GithubCommunity {
 Post {
   id              string      PK (source:external_id)
   source          enum        reddit | github
-  type            enum        post | issue | discussion
+  type            enum        post | discussion
   community_id    int         FK → RedditCommunity or GithubCommunity
   service_line_id int         FK → ServiceLine
   title           string
@@ -279,7 +274,7 @@ Post {
   status          enum        open | claimed | contributed | skipped
   claimed_by      string
   notes           string
-  llm_reason      string      null for github issues
+  llm_reason      string
   is_deleted      bool        soft delete
 }
 ```
@@ -310,11 +305,9 @@ Two tables side by side — Reddit communities and GitHub repos.
 
 | Component | Choice | Reason |
 |---|---|---|
-| Component | Choice | Reason |
-|---|---|---|
 | Language | Python 3.14 | Existing project |
 | Reddit API | PRAW | Official, rate-limit aware |
-| GitHub API | REST + GraphQL (`gql`) | Issues via REST, Discussions need GraphQL |
+| GitHub API | GraphQL | Discussions require GraphQL |
 | LLM classifier | Anthropic Claude Haiku | Fast, cheap per-post classification |
 | Backend | FastAPI | Async, lightweight |
 | Frontend | HTMX + Jinja2 (v1) | No build step, fast to ship |
@@ -328,8 +321,8 @@ Two tables side by side — Reddit communities and GitHub repos.
 
 ### Phase 1 — Fetchers + LLM Filter + DB
 - Reddit fetcher (PRAW, 7-day lookback)
-- LLM classifier for Reddit posts (keep/discard + service line)
-- GitHub issues + discussions fetcher (all, 7-day lookback)
+- GitHub discussions fetcher (GraphQL, 7-day lookback)
+- LLM classifier for Reddit posts and GitHub discussions (keep/discard + service line)
 - SQLite storage
 - `config.yaml` driven
 
