@@ -137,9 +137,6 @@ Post {
   created_at    datetime
   fetched_at    datetime
   score         int 0–100
-  status        enum(open, claimed, contributed, skipped)
-  claimed_by    string        # engineer name
-  notes         string
   llm_reason    string        # why LLM kept it
 }
 ```
@@ -172,16 +169,14 @@ Selecting a community tab fills the entire page with that community's cards only
 ### Card Contents
 - Title (linked)
 - Community (subreddit / repo)
-- Age, score badge, status chip
+- Age, score badge
 - Body preview (first 300 chars)
 - LLM reason (collapsed, expandable)
 
 ### Interactions
 - **Source toggle** — Reddit / GitHub tab switch
-- **Filter bar** — by service line, status (open / claimed / contributed / skipped)
-- **Sort** — by score (default), recency, engagement — applied within each community section
-- **Claim button** — engineer enters name → status `claimed`
-- **Mark contributed / skip** — with optional note
+- **Filter bar** — by service line
+- **Sort** — by score (default), recency, engagement
 Communities are managed exclusively via the admin interface — not from the main board.
 
 ### Tech
@@ -271,9 +266,6 @@ Post {
   created_at      datetime
   fetched_at      datetime
   score           int
-  status          enum        open | claimed | contributed | skipped
-  claimed_by      string
-  notes           string
   llm_reason      string
   is_deleted      bool        soft delete
 }

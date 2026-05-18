@@ -46,6 +46,9 @@ env/
 .DS_Store
 Thumbs.db
 
+# Raw fetch dumps
+data/raw/*.json
+
 # Logs
 *.log
 logs/
