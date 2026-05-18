@@ -254,7 +254,8 @@ GithubCommunity {
 
 ```
 Post {
-  id              string      PK (source:external_id)
+  id              int         PK autoincrement
+  external_id     string      unique — "{source}:{native_id}" for dedup
   source          enum        reddit | github
   type            enum        post | discussion
   community_id    int         FK → RedditCommunity or GithubCommunity
