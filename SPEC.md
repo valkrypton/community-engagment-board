@@ -10,7 +10,6 @@ Automated system that discovers Reddit posts and GitHub discussions where Arbiso
 
 - Replace manual community monitoring with automated discovery
 - Filter Reddit posts and GitHub discussions via LLM — remove memes, broad topics, off-topic noise
-- Prioritize Reddit over GitHub in display
 - Map every result to a specific Arbisoft service line
 - Expose results on a web dashboard
 
@@ -36,7 +35,7 @@ Automated system that discovers Reddit posts and GitHub discussions where Arbiso
 | Open Source | r/opensource (tool-specific only), tool subreddits |
 | AI & Innovation | r/LocalLLaMA, r/MachineLearning, r/mlflow, r/LanguageModel |
 
-### GitHub Discussion Repos (examples)
+### GitHub Repos (examples)
 
 | Service Line | Repos |
 |---|---|
@@ -54,21 +53,19 @@ Automated system that discovers Reddit posts and GitHub discussions where Arbiso
 1. Poll configured subreddits via Reddit API (PRAW)
 2. Fetch all posts from last 7 days
 3. Pass each post through LLM classifier — keep or discard
-4. Assign service line to kept posts
-5. Score and store
+4. Store kept posts in DB under the matching community
 
 ### GitHub
 
 1. Poll configured repos via GitHub GraphQL API
-2. Fetch all discussions created in last 7 days
-3. Pass each discussion through LLM classifier (same prompt as Reddit)
-4. Assign service line via repo mapping
-5. Score and store
+2. Fetch all issues and discussions created in last 7 days
+3. Pass discussions through LLM classifier (issues are kept as-is)
+4. Store in DB under the matching community
 
-Both sources persist to a database. Web dashboard reads from DB.
+Both sources persist to SQLite. Web dashboard reads from DB.
 
 **Refresh policy:**
-- Backend fetches every 12 hours via scheduler (APScheduler or cron)
+- Backend fetches every 6 hours via APScheduler
 - Browser polls the backend every 2 minutes — new cards appear without manual refresh
 - Posts older than 7 days are excluded from fetch but kept in DB for history
 
@@ -77,7 +74,7 @@ Both sources persist to a database. Web dashboard reads from DB.
 ## Filtering
 
 ### GitHub Discussions — LLM Classification
-Same LLM pipeline as Reddit. Discard off-topic, announcements, and resolved threads.
+Same LLM pipeline as Reddit. Discard off-topic, announcements, and resolved threads. GitHub issues are not LLM-filtered.
 
 ### Reddit — LLM Classification
 
@@ -86,8 +83,7 @@ Every fetched post is passed to an LLM with a structured prompt. LLM returns:
 ```json
 {
   "keep": true,
-  "service_line": "Data Engineering",
-  "reason": "Specific Airflow DAG scheduling question from production use case"
+  "service_line": "Data Engineering"
 }
 ```
 
@@ -102,88 +98,99 @@ Every fetched post is passed to an LLM with a structured prompt. LLM returns:
 - Specific to a tool or platform in scope
 - How-to, architecture decision, production issue, or debugging thread
 - Active discussion where production experience adds value
-- Tutorial or resource with gaps engineers can fill
 
 LLM prompt includes service line definitions and example keep/discard decisions (few-shot).
-
-### Scoring (both sources, for ranking)
-
-Each item scores 0–100:
-
-- **Recency** (0–30): newer = higher. Cutoff: 7 days
-- **Engagement** (0–20): some upvotes/comments = good signal; viral threads likely resolved
-- **Unresolved signal** (0–25): no accepted answer, low reply quality
-- **Specificity** (0–25): how tool-specific the post is (LLM provides this for Reddit; repo context for GitHub)
 
 ---
 
 ## Output — Web Dashboard
 
-Single-page web app. Engineers browse and claim opportunities.
+Single-page web app. Engineers browse open discussions and track contributions.
 
 ### Data Model
 
 ```
+Community {
+  id            int           PK autoincrement
+  source        enum          reddit | github
+  name          string        subreddit name or "owner/repo"
+  service_line  enum          5 values (see below)
+  enabled       bool          default true
+  added_at      datetime
+}
+
 Post {
-  id            string
-  source        enum(reddit, github)
-  type          enum(post, discussion)
-  service_line  enum(5 values)
-  community     string        # subreddit or repo slug
-  title         string
-  body_preview  string        # first 300 chars
-  url           string
-  author        string
-  created_at    datetime
-  fetched_at    datetime
-  score         int 0–100
-  llm_reason    string        # why LLM kept it
+  id                int         PK autoincrement
+  external_id       string      unique — "{source}:{native_id}" for dedup
+  community_id      int         FK → Community
+  type              enum        post | issue | discussion
+  title             string
+  body_preview      string      first ~300 chars
+  url               string
+  author            string
+  created_at        datetime
+  fetched_at        datetime
+  upvotes           int
+  comment_count     int
+  is_deleted        bool        soft delete
+  status            enum        open | claimed | contributed
+  claimed_by        string      nullable
+  dev_comments_added int        default 0
 }
 ```
 
+**Enums defined in code (not separate DB tables):**
+- `PostSource`: reddit, github
+- `PostStatus`: open, claimed, contributed
+- `ServiceLine`: Data Engineering, Data Intelligence, Data Governance, Open Source, AI & Innovation
+- `PostType`: post, issue, discussion
+- `SortOption`: recency, upvotes, engagement
+
 ### UI Layout
 
-Two levels of tabs:
-
-**Level 1** — source: `Reddit | GitHub`
-**Level 2** — community: one tab per subreddit or repo
-
-Selecting a community tab fills the entire page with that community's cards only.
+Fixed left sidebar groups communities by source. Clicking a community loads its posts in the main area.
 
 ```
-[ Reddit ]  [ GitHub ]
-
-[ r/dataengineering ]  [ r/LocalLLaMA ]  [ r/apacheairflow ]  ...
-
-┌─────────────────────────────────────────────────┐
-│  Card   │  Card   │  Card   │  Card   │  Card   │
-│  Card   │  Card   │  Card   │         │         │
-└─────────────────────────────────────────────────┘
+┌──────────────┬──────────────────────────────────────────┐
+│ Reddit       │  Reddit › r/dataengineering              │
+│ ──────────── │                                          │
+│ > dataeng    │  [ All service lines ▾ ] [ Recency ▾ ]   │
+│   PowerBI    │                                          │
+│   LocalLLM   │  ┌────────┐  ┌────────┐  ┌────────┐     │
+│              │  │  Card  │  │  Card  │  │  Card  │     │
+│ GitHub       │  └────────┘  └────────┘  └────────┘     │
+│ ──────────── │  ┌────────┐  ┌────────┐                  │
+│   airflow    │  │  Card  │  │  Card  │                  │
+│   mlflow     │  └────────┘  └────────┘                  │
+└──────────────┴──────────────────────────────────────────┘
 ```
 
-- Active community tab highlighted
-- Count badge on each community tab (open posts only)
-- Switching source tab resets to first community tab
-- Active tabs persist in localStorage
+- Active community highlighted with indigo left border
+- Community links use URL query params (`?source=reddit&community=dataengineering`) — shareable
+- Sidebar dynamically renders all sources from DB — adding a new source requires no template changes
 
 ### Card Contents
-- Title (linked)
-- Community (subreddit / repo)
-- Age, score badge
-- Body preview (first 300 chars)
-- LLM reason (collapsed, expandable)
+- Title (linked to original post/issue)
+- Community badge (subreddit or repo)
+- Age, status chip (open / claimed / contributed)
+- Body preview
+- Upvotes, comment count, dev comments added
+- Service line label
 
 ### Interactions
-- **Source toggle** — Reddit / GitHub tab switch
-- **Filter bar** — by service line
-- **Sort** — by score (default), recency, engagement
-Communities are managed exclusively via the admin interface — not from the main board.
+- **Sidebar nav** — switch community; full page navigation via URL
+- **Filter bar** — filter by service line (applied in DB query)
+- **Sort** — recency (default), upvotes, engagement (upvotes + comments × 2)
+- **Auto-refresh** — HTMX polls `/posts` every 2 minutes; last-updated indicator in UI
+- **Dark mode** — toggle persists in `localStorage`
+
+Communities are managed exclusively via the admin interface.
 
 ### Tech
 
-- Backend: Python (FastAPI)
-- Frontend: simple HTML + HTMX or React (TBD)
-- DB: SQLite
+- Backend: FastAPI (Python 3.14)
+- Frontend: HTMX + Jinja2 + Tailwind CSS (CDN)
+- DB: SQLite via SQLAlchemy 2.0
 
 ---
 
@@ -200,76 +207,6 @@ llm:
 fetch:
   lookback_days: 7
   interval_hours: 6
-
-scoring:
-  recency_weight: 30
-  engagement_weight: 20
-  specificity_weight: 25
-  unresolved_weight: 25
-```
-
----
-
-## Database Models
-
-### ServiceLine
-
-```
-ServiceLine {
-  id            int           PK
-  name          string        unique (e.g. "Data Engineering")
-  slug          string        unique (e.g. "data_engineering")
-  description   string        shown to LLM in classification prompt
-  enabled       bool          default true
-}
-```
-
-Seeded on first run with the 5 default service lines. Manageable via admin.
-
-### RedditCommunity
-
-```
-RedditCommunity {
-  id              int         PK
-  subreddit       string      unique (e.g. "dataengineering")
-  service_line_id int         FK → ServiceLine
-  enabled         bool        default true
-  added_at        datetime
-}
-```
-
-### GithubCommunity
-
-```
-GithubCommunity {
-  id              int         PK
-  repo            string      unique (e.g. "apache/airflow")
-  service_line_id int         FK → ServiceLine
-  enabled         bool        default true
-  added_at        datetime
-}
-```
-
-### Post (unified across sources)
-
-```
-Post {
-  id              int         PK autoincrement
-  external_id     string      unique — "{source}:{native_id}" for dedup
-  source          enum        reddit | github
-  type            enum        post | discussion
-  community_id    int         FK → RedditCommunity or GithubCommunity
-  service_line_id int         FK → ServiceLine
-  title           string
-  body_preview    string
-  url             string
-  author          string
-  created_at      datetime
-  fetched_at      datetime
-  score           int
-  llm_reason      string
-  is_deleted      bool        soft delete
-}
 ```
 
 ---
@@ -290,7 +227,7 @@ Two tables side by side — Reddit communities and GitHub repos.
 
 **Add form (GitHub):** `owner/repo` + service line → saves to DB → triggers immediate fetch
 
-**Delete:** confirmation prompt → soft-deletes community (enabled = false) → posts hidden from board
+**Delete:** confirmation prompt → sets `enabled = false` → posts hidden from board
 
 ---
 
@@ -303,10 +240,10 @@ Two tables side by side — Reddit communities and GitHub repos.
 | GitHub API | GraphQL | Discussions require GraphQL |
 | LLM classifier | Anthropic Claude Haiku | Fast, cheap per-post classification |
 | Backend | FastAPI | Async, lightweight |
-| Frontend | HTMX + Jinja2 (v1) | No build step, fast to ship |
+| Frontend | HTMX + Jinja2 | No build step, fast to ship |
 | DB | SQLite | Simple, no operational overhead |
-| Scheduling | APScheduler or cron | Fetch every 12h |
-| Config | `pyyaml` | Human-editable |
+| Scheduling | APScheduler | Fetch every 6h |
+| Config | pyyaml | Human-editable |
 
 ---
 
@@ -314,17 +251,23 @@ Two tables side by side — Reddit communities and GitHub repos.
 
 ### Phase 1 — Fetchers + LLM Filter + DB
 - Reddit fetcher (PRAW, 7-day lookback)
-- GitHub discussions fetcher (GraphQL, 7-day lookback)
-- LLM classifier for Reddit posts and GitHub discussions (keep/discard + service line)
+- GitHub fetcher (GraphQL, 7-day lookback)
+- LLM classifier for Reddit posts and GitHub discussions
 - SQLite storage
-- `config.yaml` driven
 
-### Phase 2 — Web Dashboard
-- FastAPI backend serving posts from DB
-- HTMX frontend: filter, sort, claim, mark contributed/skip
-- Scheduled fetch (every 12h)
+### Phase 2 — Web Dashboard ✓
+- FastAPI backend serving posts from DB with filtered SQLAlchemy queries
+- Sidebar navigation with shareable URLs
+- HTMX card grid with filter, sort, auto-refresh
+- Dark mode, last-updated indicator
+- Sample data seeded via `app/db/seed.py`
 
-### Phase 3 — Polish
+### Phase 3 — Admin Interface
+- Protected `/admin` route
+- Add/disable communities from the UI
+
+### Phase 4 — Polish
 - Duplicate detection (same thread cross-posted)
+- Scheduled fetcher integration
 
 ---
