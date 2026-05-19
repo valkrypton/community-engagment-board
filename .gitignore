@@ -47,7 +47,7 @@ env/
 Thumbs.db
 
 # Raw fetch dumps
-data/raw/*.json
+data/raw/
 
 # Logs
 *.log
