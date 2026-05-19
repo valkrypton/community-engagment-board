@@ -43,6 +43,12 @@ class PostType(PyEnum):
     DISCUSSION = "discussion"
 
 
+class SortOption(PyEnum):
+    RECENCY = "recency"
+    UPVOTES = "upvotes"
+    ENGAGEMENT = "engagement"
+
+
 class Community(Base):
     __tablename__ = "communities"
     __table_args__ = (

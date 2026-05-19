@@ -12,9 +12,15 @@
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>tailwind.config = { darkMode: "class" }</script>
-  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.10/dist/htmx.min.js"
+          integrity="sha384-H5SrcfygHmAuTDZphMHqBJLc3FhssKjG7w/CeCpFReSfwBWDTKpkzPP8c+cLsK+V"
+          crossorigin="anonymous"></script>
 </head>
 <body class="bg-gray-50 dark:bg-gray-950 min-h-screen transition-colors">
+
+{% set select_cls = "text-sm border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-1.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300 dark:focus:ring-indigo-700 cursor-pointer" %}
+{% set nav_active   = "w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-medium" %}
+{% set nav_inactive = "w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 border-transparent text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/60 hover:text-gray-900 dark:hover:text-gray-200" %}
 
   <!-- Header -->
   <header class="sticky top-0 z-10 h-14 bg-white/80 dark:bg-gray-900/80 backdrop-blur border-b border-gray-100 dark:border-gray-800 px-5 flex items-center justify-between">
@@ -45,29 +51,19 @@
 
   <div class="flex" style="height: calc(100vh - 3.5rem)">
 
-    <!-- Sidebar -->
+    <!-- Sidebar: loops over all sources from source_meta — adding a new source requires no template changes -->
     <aside class="w-52 shrink-0 overflow-y-auto bg-white dark:bg-gray-900 border-r border-gray-100 dark:border-gray-800 px-2 py-4 flex flex-col gap-0.5">
-
-      <!-- Reddit section -->
-      <p class="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 pt-1 pb-2">Reddit</p>
-      {% for c in communities['reddit'] %}
-      <button
-        id="nav-reddit-{{ c | replace('/', '-') }}"
-        onclick="selectCommunity('reddit', '{{ c }}')"
-        class="w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 {{ 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-medium' if c == active_community and source == 'reddit' else 'border-transparent text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/60 hover:text-gray-900 dark:hover:text-gray-200' }}"
-      >r/{{ c }}</button>
+      {% for src, meta in source_meta.items() %}
+      {% if communities[src] is defined %}
+      <p class="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 pt-1 pb-2 {{ 'mt-4' if not loop.first }}">{{ meta.label }}</p>
+      {% for c in communities[src] %}
+      <a
+        href="/?source={{ src }}&community={{ c }}"
+        class="{{ nav_active if c == active_community and src == source else nav_inactive }}"
+      >{{ meta.prefix }}{{ c }}</a>
       {% endfor %}
-
-      <!-- GitHub section -->
-      <p class="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider px-3 pt-5 pb-2">GitHub</p>
-      {% for c in communities['github'] %}
-      <button
-        id="nav-github-{{ c | replace('/', '-') }}"
-        onclick="selectCommunity('github', '{{ c }}')"
-        class="w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 {{ 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-medium' if c == active_community and source == 'github' else 'border-transparent text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/60 hover:text-gray-900 dark:hover:text-gray-200' }}"
-      >{{ c }}</button>
+      {% endif %}
       {% endfor %}
-
     </aside>
 
     <!-- Main content -->
@@ -76,31 +72,23 @@
       <!-- Page heading + controls -->
       <div class="flex items-start justify-between gap-4 flex-wrap">
         <div class="flex flex-col gap-0.5">
-          <span id="source-badge" class="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-            {{ 'Reddit' if source == 'reddit' else 'GitHub' }}
+          <span class="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+            {{ source_meta[source].label }}
           </span>
-          <h2 id="community-label" class="text-lg font-bold text-gray-900 dark:text-gray-100">
-            {{ 'r/' + active_community if source == 'reddit' else active_community }}
+          <h2 class="text-lg font-bold text-gray-900 dark:text-gray-100">
+            {{ source_meta[source].prefix }}{{ active_community }}
           </h2>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
-          <select
-            id="filter-sl"
-            onchange="reloadPosts()"
-            class="text-sm border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-1.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300 dark:focus:ring-indigo-700 cursor-pointer"
-          >
+          <select id="filter-sl" onchange="reloadPosts()" class="{{ select_cls }}">
             <option value="all">All service lines</option>
             {% for sl in service_lines %}
             <option value="{{ sl }}" {% if active_service_line == sl %}selected{% endif %}>{{ sl }}</option>
             {% endfor %}
           </select>
 
-          <select
-            id="filter-sort"
-            onchange="reloadPosts()"
-            class="text-sm border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-1.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300 dark:focus:ring-indigo-700 cursor-pointer"
-          >
+          <select id="filter-sort" onchange="reloadPosts()" class="{{ select_cls }}">
             {% for value, label in sort_options %}
             <option value="{{ value }}" {% if active_sort == value %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
@@ -119,7 +107,7 @@
         hx-get="/posts"
         hx-trigger="every 120s"
         hx-include="#filter-sl, #filter-sort"
-        hx-vals='js:{source: currentSource(), community: currentCommunity()}'
+        hx-vals='{"source": "{{ source }}", "community": "{{ active_community }}"}'
         hx-target="#cards-area"
         hx-swap="innerHTML"
       >
@@ -130,54 +118,13 @@
   </div>
 
   <script>
-    let _source = "{{ source }}";
-    let _community = "{{ active_community }}";
     let _lastRefreshed = new Date();
 
-    const communities = {{ communities | tojson }};
-
-    function currentSource() { return _source; }
-    function currentCommunity() { return _community; }
-
-    const ACTIVE_NAV   = "w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-medium";
-    const INACTIVE_NAV = "w-full text-left px-3 py-2 rounded-lg text-sm transition-colors border-l-2 border-transparent text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/60 hover:text-gray-900 dark:hover:text-gray-200";
-
-    function navId(src, community) {
-      return `nav-${src}-${community.replace(/\//g, "-")}`;
-    }
-
-    function updateSidebar() {
-      ["reddit", "github"].forEach(src => {
-        communities[src].forEach(c => {
-          const el = document.getElementById(navId(src, c));
-          if (el) el.className = (src === _source && c === _community) ? ACTIVE_NAV : INACTIVE_NAV;
-        });
-      });
-
-      const badge = document.getElementById("source-badge");
-      const label = document.getElementById("community-label");
-      if (badge) badge.textContent = _source === "reddit" ? "Reddit" : "GitHub";
-      if (label) label.textContent = _source === "reddit" ? `r/${_community}` : _community;
-    }
-
-    function selectCommunity(source, community) {
-      _source = source;
-      _community = community;
-      saveState();
-      updateSidebar();
-      reloadPosts();
-    }
-
     function reloadPosts() {
-      const sl = document.getElementById("filter-sl").value;
+      const sl   = document.getElementById("filter-sl").value;
       const sort = document.getElementById("filter-sort").value;
-      const url = `/posts?source=${_source}&community=${encodeURIComponent(_community)}&service_line=${encodeURIComponent(sl)}&sort=${sort}`;
+      const url  = `/posts?source={{ source }}&community={{ active_community | urlencode }}&service_line=${encodeURIComponent(sl)}&sort=${sort}`;
       htmx.ajax("GET", url, { target: "#cards-area", swap: "innerHTML" });
-    }
-
-    function saveState() {
-      localStorage.setItem("cb_source", _source);
-      localStorage.setItem("cb_community", _community);
     }
 
     function toggleTheme() {
@@ -203,23 +150,6 @@
     });
 
     setInterval(tickLastUpdated, 30000);
-
-    // Restore state from localStorage
-    (function () {
-      const savedSource = localStorage.getItem("cb_source");
-      const savedCommunity = localStorage.getItem("cb_community");
-      if (savedSource && communities[savedSource]) {
-        const validCommunity = savedCommunity && communities[savedSource].includes(savedCommunity)
-          ? savedCommunity
-          : communities[savedSource][0];
-        if (savedSource !== _source || validCommunity !== _community) {
-          _source = savedSource;
-          _community = validCommunity;
-          updateSidebar();
-          reloadPosts();
-        }
-      }
-    })();
   </script>
 
 </body>
