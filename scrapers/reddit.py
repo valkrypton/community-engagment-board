@@ -157,7 +157,7 @@ def post_to_record(post_data: dict[str, Any], comments: list[dict[str, Any]]) ->
     }
 
 
-def fetch_subreddit(sub: str, seen: dict[str, str], cutoff_ts: float) -> list[dict[str, Any]]:
+def fetch_subreddit_posts(sub: str, seen: dict[str, str], cutoff_ts: float) -> list[dict[str, Any]]:
     listing_url = f"https://www.reddit.com/r/{sub}/new/.json?limit={LISTING_LIMIT}"
     log.info("r/%s: fetching listing", sub)
     listing = get_json(listing_url)
@@ -215,7 +215,7 @@ def fetch_reddit() -> dict[str, Any]:
 
     for i, sub in enumerate(subreddits):
         try:
-            new_posts = fetch_subreddit(sub, seen, cutoff_ts)
+            new_posts = fetch_subreddit_posts(sub, seen, cutoff_ts)
         except Exception as e:
             log.error("r/%s: listing failed: %s", sub, e)
             new_posts = []
