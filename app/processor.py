@@ -1,4 +1,4 @@
-"""Transform a raw reddit scrape JSON file into Post DB rows."""
+"""Transform raw scrape JSON files (Reddit + GitHub) into Post DB rows."""
 
 from __future__ import annotations
 
@@ -12,26 +12,26 @@ from sqlalchemy.dialects.sqlite import insert
 
 from app.db.models import Community, Post, PostSource, PostStatus, PostType
 from app.db.session import SessionLocal
-from scrapers.constants import REDDIT_RAW_DIR
 
 log = logging.getLogger(__name__)
 
 BODY_PREVIEW_MAX = 500
 
 
-def _community_map(session) -> dict[str, int]:
+def _community_map(session) -> dict[tuple[str, str], int]:
+    """Returns {(source_value, community_name): community_id} for all enabled communities."""
     rows = (
-        session.query(Community.name, Community.id)
-        .filter(Community.source == PostSource.REDDIT, Community.enabled.is_(True))
+        session.query(Community.source, Community.name, Community.id)
+        .filter(Community.enabled.is_(True))
         .all()
     )
-    return {name: cid for name, cid in rows}
+    return {(source.value, name): cid for source, name, cid in rows}
 
 
 def _parse_dt(iso: str | None) -> datetime | None:
     if not iso:
         return None
-    dt = datetime.fromisoformat(iso)
+    dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
@@ -41,15 +41,24 @@ def _post_type(raw: dict[str, Any]) -> PostType:
     return PostType.DISCUSSION if raw.get("is_question") else PostType.POST
 
 
+def _external_id(raw: dict[str, Any]) -> str:
+    post_id = raw["id"]
+    # GitHub scraper already prefixes: "github:owner/repo#N"
+    # Reddit scraper returns bare ID: "1abc23"
+    if raw.get("source") == "github" or str(post_id).startswith("github:"):
+        return post_id
+    return f"reddit:{post_id}"
+
+
 def _to_post_values(raw: dict[str, Any], community_id: int) -> dict[str, Any]:
     score = raw.get("score") or 0
-    selftext = raw.get("selftext") or ""
+    body = raw.get("body") or ""
     return {
-        "external_id": f"reddit:{raw['id']}",
+        "external_id": _external_id(raw),
         "community_id": community_id,
         "type": _post_type(raw),
         "title": raw["title"],
-        "body_preview": selftext[:BODY_PREVIEW_MAX] or None,
+        "body_preview": body[:BODY_PREVIEW_MAX] or None,
         "url": raw.get("permalink") or raw.get("url") or "",
         "author": raw.get("author"),
         "created_at": _parse_dt(raw.get("created_iso")) or datetime.now(timezone.utc),
@@ -65,11 +74,13 @@ def _to_post_values(raw: dict[str, Any], community_id: int) -> dict[str, Any]:
 
 def ingest_file(path: Path) -> dict[str, int]:
     """
-    Read a reddit raw JSON file and upsert posts into the DB.
+    Read a scrape output JSON file and upsert posts into the DB.
+    Handles both Reddit and GitHub output formats.
     Returns {"inserted": N, "updated": N, "skipped": N}.
     """
     data = json.loads(path.read_text())
     raw_posts = data.get("posts", [])
+    source_value = data.get("source")  # "reddit" or "github"
 
     skipped = 0
     batch: list[dict] = []
@@ -78,10 +89,11 @@ def ingest_file(path: Path) -> dict[str, int]:
         community_ids = _community_map(session)
 
         for raw in raw_posts:
-            sub = raw.get("subreddit")
-            community_id = community_ids.get(sub)
+            community_name = raw.get("community")
+            key = (source_value, community_name)
+            community_id = community_ids.get(key)
             if community_id is None:
-                log.debug("skip post %s: subreddit %r not in communities", raw.get("id"), sub)
+                log.debug("skip post %s: %r not in communities", raw.get("id"), key)
                 skipped += 1
                 continue
             batch.append(_to_post_values(raw, community_id))
