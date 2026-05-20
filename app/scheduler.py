@@ -3,26 +3,32 @@ import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from scrapers.reddit import fetch_reddit
+
 from app.processor import ingest_file
-from scrapers.constants import REDDIT_RAW_DIR
+from scrapers.constants import GITHUB_RAW_PATH, REDDIT_RAW_PATH
+from scrapers.reddit import fetch_reddit
+from scrapers.github import fetch_github
 
 log = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler(timezone="UTC")
 
 
-async def _reddit_scrape_job() -> None:
+async def _scrape_and_ingest_job() -> None:
     loop = asyncio.get_running_loop()
     try:
-        result = await loop.run_in_executor(None, fetch_reddit)
-        raw_path = REDDIT_RAW_DIR / f"{result['run_iso']}.json"
-        stats = await loop.run_in_executor(None, ingest_file, raw_path)
-        log.info(
-            "reddit job done: %d new posts, ingest=%s", result["total_new_posts"], stats
-        )
+
+        reddit_result = await loop.run_in_executor(None, fetch_reddit)
+        log.info("reddit scraped: %d new posts", reddit_result["total_new_posts"])
+        stats = await loop.run_in_executor(None, ingest_file, REDDIT_RAW_PATH)
+        log.info("reddit ingest: %s", stats)
+
+        github_result = await loop.run_in_executor(None, fetch_github)
+        log.info("github scraped: %d new posts", github_result["total_new_posts"])
+        stats = await loop.run_in_executor(None, ingest_file, GITHUB_RAW_PATH)
+        log.info("github ingest: %s", stats)
     except Exception:
-        log.exception("reddit scrape job failed")
+        log.exception("scrape and ingest job failed")
 
 
-scheduler.add_job(_reddit_scrape_job, CronTrigger(hour=0, minute=0))
+scheduler.add_job(_scrape_and_ingest_job, CronTrigger(hour=0, minute=0))
