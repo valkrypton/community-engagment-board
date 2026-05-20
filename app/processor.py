@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy.dialects.sqlite import insert
 
 from app.db.models import Community, Post, PostSource, PostStatus, PostType
-from app.db.session import SessionLocal, init_db
+from app.db.session import SessionLocal
 from scrapers.constants import REDDIT_RAW_DIR
 
 log = logging.getLogger(__name__)
@@ -68,72 +68,52 @@ def ingest_file(path: Path) -> dict[str, int]:
     Read a reddit raw JSON file and upsert posts into the DB.
     Returns {"inserted": N, "updated": N, "skipped": N}.
     """
-    init_db()
     data = json.loads(path.read_text())
-    posts = data.get("posts", [])
+    raw_posts = data.get("posts", [])
 
-    inserted = updated = skipped = 0
+    skipped = 0
+    batch: list[dict] = []
 
     with SessionLocal() as session:
         community_ids = _community_map(session)
 
-        for raw in posts:
+        for raw in raw_posts:
             sub = raw.get("subreddit")
             community_id = community_ids.get(sub)
             if community_id is None:
-                log.debug(
-                    "skip post %s: subreddit %r not in communities", raw.get("id"), sub
-                )
+                log.debug("skip post %s: subreddit %r not in communities", raw.get("id"), sub)
                 skipped += 1
                 continue
+            batch.append(_to_post_values(raw, community_id))
 
-            values = _to_post_values(raw, community_id)
-            external_id = values["external_id"]
+        inserted = updated = 0
+        if batch:
+            batch_ids = [v["external_id"] for v in batch]
+            existing_ids = {
+                row[0]
+                for row in session.query(Post.external_id)
+                .filter(Post.external_id.in_(batch_ids))
+                .all()
+            }
+            inserted = len(batch) - len(existing_ids)
+            updated = len(existing_ids)
 
-            existing = session.query(Post).filter_by(external_id=external_id).first()
-
-            stmt = (
+            session.execute(
                 insert(Post)
-                .values(**values)
+                .values(batch)
                 .on_conflict_do_update(
                     index_elements=["external_id"],
                     set_={
-                        "upvotes": values["upvotes"],
-                        "comment_count": values["comment_count"],
-                        "fetched_at": values["fetched_at"],
+                        "upvotes": insert(Post).excluded.upvotes,
+                        "comment_count": insert(Post).excluded.comment_count,
+                        "fetched_at": insert(Post).excluded.fetched_at,
                     },
                 )
             )
-            session.execute(stmt)
+            session.commit()
 
-            if existing:
-                updated += 1
-            else:
-                inserted += 1
-
-        session.commit()
-
-    log.info(
-        "ingest %s: %d inserted, %d updated, %d skipped",
-        path.name,
-        inserted,
-        updated,
-        skipped,
-    )
+    log.info("ingest %s: %d inserted, %d updated, %d skipped", path.name, inserted, updated, skipped)
     return {"inserted": inserted, "updated": updated, "skipped": skipped}
-
-
-def ingest_latest() -> dict[str, int] | None:
-    """Ingest the newest file in the reddit raw dir, if any."""
-    from scrapers.constants import REDDIT_RAW_DIR
-
-    files = sorted(REDDIT_RAW_DIR.glob("*.json"))
-    if not files:
-        log.warning("no reddit raw files found")
-        return None
-    return ingest_file(files[-1])
-
-
 def ingest_existing() -> None:
     for path in sorted(REDDIT_RAW_DIR.glob("*.json")):
         if path.name == "seen.json":
