@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -10,14 +11,18 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import Community, Post, PostSource, ServiceLine, SortOption
 from app.db.session import get_db, init_db
+from app.processor import ingest_existing
+from app.scheduler import scheduler
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Defaults & constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_SOURCE       = PostSource.REDDIT.value
+DEFAULT_SOURCE = PostSource.REDDIT.value
 DEFAULT_SERVICE_LINE = "all"
-DEFAULT_SORT         = SortOption.RECENCY.value
+DEFAULT_SORT = SortOption.RECENCY.value
 
 SOURCE_META = {
     PostSource.REDDIT.value: {"label": "Reddit", "prefix": "r/"},
@@ -26,24 +31,33 @@ SOURCE_META = {
 
 SORT_OPTIONS = [(s.value, s.value.capitalize()) for s in SortOption]
 
+
 # ---------------------------------------------------------------------------
 # App setup
 # ---------------------------------------------------------------------------
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    ingest_existing()
+    scheduler.start()
     yield
+    scheduler.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
-templates.env.cache_size = 0  # workaround: Jinja2 cache key includes globals dict (unhashable) on Python 3.14
+templates.env.cache_size = (
+    0  # workaround: Jinja2 cache key includes globals dict (unhashable) on Python 3.14
+)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def time_ago(dt: datetime) -> str:
     diff = datetime.now(timezone.utc) - dt.replace(tzinfo=timezone.utc)
@@ -58,9 +72,7 @@ def time_ago(dt: datetime) -> str:
 def get_communities(db: Session) -> dict[str, list[str]]:
     rows = (
         db.execute(
-            select(Community)
-            .where(Community.enabled == True)
-            .order_by(Community.id)
+            select(Community).where(Community.enabled == True).order_by(Community.id)
         )
         .scalars()
         .all()
@@ -71,7 +83,9 @@ def get_communities(db: Session) -> dict[str, list[str]]:
     return result
 
 
-def get_posts(db: Session, source: str, community_name: str, service_line: str, sort: str) -> list[dict]:
+def get_posts(
+    db: Session, source: str, community_name: str, service_line: str, sort: str
+) -> list[dict]:
     stmt = (
         select(Post)
         .join(Post.community)
@@ -99,26 +113,28 @@ def get_posts(db: Session, source: str, community_name: str, service_line: str, 
 
 def _to_dict(p: Post) -> dict:
     return {
-        "source":             p.community.source.value,
-        "community":          p.community.name,
-        "service_line":       p.community.service_line.value,
-        "type":               p.type.value,
-        "title":              p.title,
-        "body_preview":       p.body_preview,
-        "url":                p.url,
-        "author":             p.author,
-        "created_at":         p.created_at,
-        "upvotes":            p.upvotes,
-        "comment_count":      p.comment_count,
-        "status":             p.status.value,
-        "claimed_by":         p.claimed_by,
+        "source": p.community.source.value,
+        "community": p.community.name,
+        "service_line": p.community.service_line.value,
+        "type": p.type.value,
+        "title": p.title,
+        "body_preview": p.body_preview,
+        "url": p.url,
+        "author": p.author,
+        "created_at": p.created_at,
+        "upvotes": p.upvotes,
+        "comment_count": p.comment_count,
+        "status": p.status.value,
+        "claimed_by": p.claimed_by,
         "dev_comments_added": p.dev_comments_added,
-        "age":                time_ago(p.created_at),
+        "age": time_ago(p.created_at),
     }
+
 
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
 
 @app.get("/", response_class=HTMLResponse)
 async def index(
@@ -130,22 +146,30 @@ async def index(
     db: Session = Depends(get_db),
 ):
     communities = get_communities(db)
-    if not community or source not in communities or community not in communities[source]:
+    if (
+        not community
+        or source not in communities
+        or community not in communities[source]
+    ):
         community = communities.get(source, [None])[0]
 
     posts = get_posts(db, source, community, service_line, sort)
 
-    return templates.TemplateResponse(request, "index.html", context={
-        "source":              source,
-        "communities":         communities,
-        "active_community":    community,
-        "posts":               posts,
-        "service_lines":       [sl.value for sl in ServiceLine],
-        "sort_options":        SORT_OPTIONS,
-        "active_service_line": service_line,
-        "active_sort":         sort,
-        "source_meta":         SOURCE_META,
-    })
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        context={
+            "source": source,
+            "communities": communities,
+            "active_community": community,
+            "posts": posts,
+            "service_lines": [sl.value for sl in ServiceLine],
+            "sort_options": SORT_OPTIONS,
+            "active_service_line": service_line,
+            "active_sort": sort,
+            "source_meta": SOURCE_META,
+        },
+    )
 
 
 @app.get("/posts", response_class=HTMLResponse)
@@ -158,10 +182,14 @@ async def posts_partial(
     db: Session = Depends(get_db),
 ):
     posts = get_posts(db, source, community, service_line, sort)
-    return templates.TemplateResponse(request, "partials/cards.html", context={
-        "posts":        posts,
-        "source":       source,
-        "community":    community,
-        "service_line": service_line,
-        "sort":         sort,
-    })
+    return templates.TemplateResponse(
+        request,
+        "partials/cards.html",
+        context={
+            "posts": posts,
+            "source": source,
+            "community": community,
+            "service_line": service_line,
+            "sort": sort,
+        },
+    )
