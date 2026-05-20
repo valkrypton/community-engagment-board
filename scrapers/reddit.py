@@ -17,16 +17,17 @@ from typing import Any
 
 import requests
 
-from app.db.models import Community, PostSource
-from app.db.session import SessionLocal, init_db
+from scrapers.utils import load_communities, load_seen, prune_seen, save_seen, write_run_output
+from app.db.models import PostSource
 from scrapers.constants import (
     ANSWER_MIN_LENGTH,
     ANSWER_MIN_SCORE,
     LISTING_LIMIT,
     MAX_POST_AGE_DAYS,
+    MAX_RETRIES,
     MIN_COMMENTS_THRESHOLD,
-    REDDIT_HEADERS as HEADERS,
-    REDDIT_RAW_DIR as RAW_DIR,
+    REDDIT_USER_AGENTS,
+    REDDIT_RAW_PATH as RAW_PATH,
     REDDIT_SEEN_PATH as SEEN_PATH,
     REQUEST_TIMEOUT,
     SLEEP_BETWEEN_POSTS,
@@ -36,45 +37,41 @@ from scrapers.constants import (
 
 log = logging.getLogger(__name__)
 
-
-def load_subreddits() -> list[str]:
-    init_db()
-    with SessionLocal() as session:
-        rows = (
-            session.query(Community.name)
-            .filter(Community.source == PostSource.REDDIT, Community.enabled.is_(True))
-            .order_by(Community.name)
-            .all()
-        )
-        return [r[0] for r in rows]
+_ua_index = 0
 
 
-def load_seen() -> dict[str, str]:
-    if not SEEN_PATH.exists():
-        return {}
-    try:
-        return json.loads(SEEN_PATH.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
+def _next_ua() -> dict[str, str]:
+    global _ua_index
+    _ua_index = (_ua_index + 1) % len(REDDIT_USER_AGENTS)
+    ua = REDDIT_USER_AGENTS[_ua_index]
+    log.info("rotating user-agent to: %s", ua)
+    return {"User-Agent": ua}
 
 
-def prune_seen(seen: dict[str, str]) -> dict[str, str]:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=MAX_POST_AGE_DAYS)).isoformat()
-    return {pid: ts for pid, ts in seen.items() if ts >= cutoff}
-
-
-def save_seen(seen: dict[str, str]) -> None:
-    SEEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SEEN_PATH.write_text(json.dumps(seen, indent=2, ensure_ascii=False))
+def _current_headers() -> dict[str, str]:
+    return {"User-Agent": REDDIT_USER_AGENTS[_ua_index]}
 
 
 def get_json(url: str) -> Any:
-    resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
-    if resp.status_code == 429:
-        retry_after = int(resp.headers.get("Retry-After", 10))
-        log.warning("rate limited, backing off %ds", retry_after)
-        time.sleep(retry_after)
-        resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+    timeout = (REQUEST_TIMEOUT, REQUEST_TIMEOUT)
+    headers = _current_headers()
+    for attempt in range(MAX_RETRIES):
+        try:
+            resp = requests.get(url, headers=headers, timeout=timeout)
+        except requests.exceptions.Timeout:
+            log.warning("request timed out (attempt %d/%d)", attempt + 1, MAX_RETRIES)
+            if attempt < MAX_RETRIES - 1:
+                headers = _next_ua()
+                time.sleep(60 * (attempt + 1))
+                continue
+            raise
+        if resp.status_code != 429:
+            break
+        retry_after = int(resp.headers.get("Retry-After", 60))
+        wait = max(retry_after, 60) * (attempt + 1)
+        log.warning("rate limited (attempt %d), backing off %ds", attempt + 1, wait)
+        headers = _next_ua()
+        time.sleep(wait)
     resp.raise_for_status()
     return resp.json()
 
@@ -138,12 +135,13 @@ def post_to_record(post_data: dict[str, Any], comments: list[dict[str, Any]]) ->
     created_ts = post_data.get("created_utc", 0)
     question = is_question(post_data)
     return {
+        "source": "reddit",
         "id": post_data.get("id"),
-        "subreddit": post_data.get("subreddit"),
+        "community": post_data.get("subreddit"),
         "title": post_data.get("title"),
         "author": post_data.get("author"),
-        "flair": post_data.get("link_flair_text"),
-        "selftext": post_data.get("selftext"),
+        "category": post_data.get("link_flair_text"),
+        "body": post_data.get("selftext"),
         "url": post_data.get("url"),
         "permalink": f"https://reddit.com{post_data.get('permalink', '')}",
         "score": post_data.get("score"),
@@ -154,6 +152,7 @@ def post_to_record(post_data: dict[str, Any], comments: list[dict[str, Any]]) ->
         "is_question": question,
         "is_likely_answered": is_likely_answered(comments) if question else None,
         "comments": comments if question else [],
+        "comment_count_fetched": len(comments) if question else 0,
     }
 
 
@@ -187,7 +186,9 @@ def fetch_subreddit_posts(sub: str, seen: dict[str, str], cutoff_ts: float) -> l
         comments: list[dict[str, Any]] = []
         if question and num_comments >= MIN_COMMENTS_THRESHOLD:
             try:
+                log.info("r/%s: fetching comments for %s", sub, pid)
                 comments = fetch_post_comments(d.get("permalink", ""))
+                log.info("r/%s: got %d comments for %s", sub, len(comments), pid)
             except Exception as e:
                 log.warning("r/%s: comments fetch failed for %s: %s", sub, pid, e)
 
@@ -200,18 +201,16 @@ def fetch_subreddit_posts(sub: str, seen: dict[str, str], cutoff_ts: float) -> l
 
 
 def fetch_reddit() -> dict[str, Any]:
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-
-    seen = load_seen()
+    seen = load_seen(SEEN_PATH)
     cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=MAX_POST_AGE_DAYS)).timestamp()
 
-    subreddits = load_subreddits()
+    subreddits = load_communities(PostSource.REDDIT)
     if not subreddits:
         log.warning("no enabled Reddit communities in DB")
         return {"total_new_posts": 0, "posts": []}
 
     all_posts: list[dict[str, Any]] = []
-    per_sub_counts: dict[str, int] = {}  # written to output JSON for per-subreddit diagnostics
+    per_sub_counts: dict[str, int] = {}
 
     for i, sub in enumerate(subreddits):
         try:
@@ -226,21 +225,19 @@ def fetch_reddit() -> dict[str, Any]:
         if i < len(subreddits) - 1:
             time.sleep(SLEEP_BETWEEN_SUBS)
 
-    run_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     output = {
-        "run_iso": run_ts,
-        "subreddits": subreddits,
+        "source": "reddit",
+        "communities": subreddits,
         "max_post_age_days": MAX_POST_AGE_DAYS,
-        "new_posts_per_sub": per_sub_counts,
+        "new_posts_per_community": per_sub_counts,
         "total_new_posts": len(all_posts),
         "seen_count_after": len(seen),
         "posts": all_posts,
     }
 
-    out_path = RAW_DIR / f"{run_ts}.json"
-    out_path.write_text(json.dumps(output, indent=2, ensure_ascii=False))
-
-    seen = prune_seen(seen)
-    save_seen(seen)
+    out_path = write_run_output(output, RAW_PATH)
+    output["output_path"] = str(out_path)
+    seen = prune_seen(seen, MAX_POST_AGE_DAYS)
+    save_seen(seen, SEEN_PATH)
     log.info("reddit done: %d new posts across %d subs → %s", len(all_posts), len(subreddits), out_path)
     return output
