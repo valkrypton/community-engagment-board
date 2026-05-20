@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.db.models import Community, Post, PostSource, ServiceLine, SortOption
 from app.db.session import get_db, init_db
-from app.processor import ingest_existing
 from app.scheduler import scheduler
 
 log = logging.getLogger(__name__)
@@ -40,7 +39,6 @@ SORT_OPTIONS = [(s.value, s.value.capitalize()) for s in SortOption]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    ingest_existing()
     scheduler.start()
     yield
     scheduler.shutdown()

@@ -114,12 +114,3 @@ def ingest_file(path: Path) -> dict[str, int]:
 
     log.info("ingest %s: %d inserted, %d updated, %d skipped", path.name, inserted, updated, skipped)
     return {"inserted": inserted, "updated": updated, "skipped": skipped}
-def ingest_existing() -> None:
-    for path in sorted(REDDIT_RAW_DIR.glob("*.json")):
-        if path.name == "seen.json":
-            continue
-        try:
-            stats = ingest_file(path)
-            log.info("startup ingest %s: %s", path.name, stats)
-        except Exception:
-            log.exception("startup ingest failed for %s", path.name)
