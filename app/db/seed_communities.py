@@ -20,6 +20,7 @@ SEEDS: list[tuple[PostSource, str, ServiceLine]] = [
     (PostSource.REDDIT, "databricks",          ServiceLine.DATA_ENGINEERING),
     (PostSource.REDDIT, "apache_airflow",      ServiceLine.DATA_ENGINEERING),
     (PostSource.REDDIT, "softwaredevelopment", ServiceLine.OPEN_SOURCE),
+    (PostSource.REDDIT, "LocalLLaMA",          ServiceLine.AI_INNOVATION),
     # GitHub
     (PostSource.GITHUB, "dbt-labs/dbt-core",     ServiceLine.DATA_ENGINEERING),
     (PostSource.GITHUB, "apache/superset",       ServiceLine.DATA_INTELLIGENCE),
